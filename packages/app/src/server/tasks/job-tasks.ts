@@ -14,7 +14,14 @@ import {
 	toHfJobOutput,
 	type JobInfo,
 } from '@llmindset/hf-mcp';
-import { TERMINAL_STAGES, createJobLogReader, readRedactedLogs, type JobLogReader } from '../events/job-events.js';
+import {
+	EVENTS_EXTENSION,
+	JOB_LOG_LINES,
+	TERMINAL_STAGES,
+	createJobLogReader,
+	readRedactedLogs,
+	type JobLogReader,
+} from '../events/job-events.js';
 import { logger } from '../utils/logger.js';
 
 // Experimental MCP Tasks extension (SEP-2663, revision 2026-07-28) for hf_jobs run and uv.
@@ -36,6 +43,11 @@ const TaskIdParamsSchema = z.looseObject({ taskId: z.string() });
 /** Tasks are opt-in while the extension is experimental. */
 export function jobTasksEnabled(): boolean {
 	return process.env.MCP_TASKS_ENABLED === 'true';
+}
+
+/** Adds the draft `eventSource` field (ext-events PR #2) to task creation results. */
+export function taskEventSourceEnabled(): boolean {
+	return process.env.MCP_TASK_EVENT_SOURCE === 'log_lines';
 }
 
 let processSecret: Buffer | undefined;
@@ -113,6 +125,8 @@ export interface JobTaskBackend extends JobLogReader {
 interface RegisterJobTasksOptions {
 	hfToken: string;
 	username?: string;
+	/** Add `eventSource` for job.log_lines when the request also declared the events extension. */
+	eventSource?: boolean;
 	/** Test seams; default to the Hub Jobs API, the process clock and the process secret. */
 	jobs?: JobTaskBackend;
 	now?: () => Date;
@@ -235,7 +249,7 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
 		}
 	);
 
-	interceptJobSubmissions(server, (job) => ({
+	interceptJobSubmissions(server, (job, ctx) => ({
 		resultType: 'task',
 		taskId: signTaskId(job.namespace, job.id, secret),
 		status: 'working',
@@ -244,6 +258,16 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
 		lastUpdatedAt: now().toISOString(),
 		ttlMs: TASK_TTL_MS,
 		pollIntervalMs: TASK_POLL_INTERVAL_MS,
+		// The draft requires both sides to have declared events before eventSource is sent.
+		...(options.eventSource && requestDeclaresExtension(ctx, EVENTS_EXTENSION)
+			? {
+					eventSource: {
+						name: JOB_LOG_LINES,
+						input: { job_id: job.id, namespace: job.namespace },
+						initialCursor: '0',
+					},
+				}
+			: {}),
 	}));
 
 	logger.debug('registered job tasks');
@@ -257,7 +281,10 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
  * returns as soon as the job is submitted. Only the returned CreateTaskResult skips the
  * SDK's result checks. The 2026-07-28 encoder passes `resultType: "task"` through for tools/call.
  */
-function interceptJobSubmissions(server: McpServer, toTask: (job: SubmittedJob) => Record<string, unknown>): void {
+function interceptJobSubmissions(
+	server: McpServer,
+	toTask: (job: SubmittedJob, ctx: unknown) => Record<string, unknown>
+): void {
 	const handlers = (server.server as unknown as { _requestHandlers: Map<string, RequestHandler> })._requestHandlers;
 	const original = handlers.get('tools/call');
 	if (!original) return;
@@ -280,7 +307,7 @@ function interceptJobSubmissions(server: McpServer, toTask: (job: SubmittedJob) 
 		const result = await original(detached, ctx);
 		// Validation errors, help output and failed submissions come back as ordinary tool results.
 		const job = submittedJob(result);
-		return job ? toTask(job) : result;
+		return job ? toTask(job, ctx) : result;
 	});
 }
 

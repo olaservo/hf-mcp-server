@@ -14,6 +14,7 @@ import {
 	jobTasksEnabled,
 	registerJobTasks,
 	signTaskId,
+	taskEventSourceEnabled,
 	verifyTaskId,
 	type JobTaskBackend,
 } from '../../src/server/tasks/job-tasks.js';
@@ -45,6 +46,7 @@ function setup(
 	options: {
 		job?: () => Promise<JobInfo>;
 		logs?: string[];
+		eventSource?: boolean;
 		cancel?: () => Promise<void>;
 	} = {}
 ): Harness {
@@ -107,6 +109,7 @@ function setup(
 				jobs,
 				now: () => new Date(NOW),
 				secret: SECRET,
+				eventSource: options.eventSource,
 			});
 			registerCapabilities(server, { hasTasks: true });
 			return server;
@@ -170,12 +173,16 @@ const runCall = {
 describe('job tasks', () => {
 	afterEach(() => {
 		delete process.env.MCP_TASKS_ENABLED;
+		delete process.env.MCP_TASK_EVENT_SOURCE;
 	});
 
-	it('is opt-in', () => {
+	it('is opt-in, and eventSource needs its own flag', () => {
 		expect(jobTasksEnabled()).toBe(false);
+		expect(taskEventSourceEnabled()).toBe(false);
 		process.env.MCP_TASKS_ENABLED = 'true';
+		process.env.MCP_TASK_EVENT_SOURCE = 'log_lines';
 		expect(jobTasksEnabled()).toBe(true);
+		expect(taskEventSourceEnabled()).toBe(true);
 	});
 
 	describe('task ids', () => {
@@ -214,6 +221,7 @@ describe('job tasks', () => {
 			});
 			expect(body.result).not.toHaveProperty('content');
 			expect(body.result).not.toHaveProperty('structuredContent');
+			expect(body.result).not.toHaveProperty('eventSource');
 			// The job is submitted detached, so the call returns without tailing logs.
 			expect(toolCalls).toEqual([{ operation: 'run', args: { ...runCall.arguments.args, detach: true } }]);
 			expect(backendCalls).toEqual([]);
@@ -250,6 +258,25 @@ describe('job tasks', () => {
 
 			const help = await rpc(handler, 'tools/call', { name: 'hf_jobs', arguments: { operation: 'run' } });
 			expect(help.body.result).toMatchObject({ resultType: 'complete' });
+		});
+
+		it('adds eventSource only when enabled and the request declares events', async () => {
+			const { handler } = setup({ eventSource: true });
+			const both = { 'io.modelcontextprotocol/tasks': {}, 'io.modelcontextprotocol/events': {} };
+
+			const withEvents = await rpc(handler, 'tools/call', runCall, { extensions: both });
+			expect(withEvents.body.result).toMatchObject({
+				resultType: 'task',
+				eventSource: { name: 'job.log_lines', input: { job_id: 'job-1', namespace: 'alice' }, initialCursor: '0' },
+			});
+
+			const tasksOnly = await rpc(handler, 'tools/call', runCall);
+			expect(tasksOnly.body.result).toMatchObject({ resultType: 'task' });
+			expect(tasksOnly.body.result).not.toHaveProperty('eventSource');
+
+			const { handler: disabled } = setup({ eventSource: false });
+			const off = await rpc(disabled, 'tools/call', runCall, { extensions: both });
+			expect(off.body.result).not.toHaveProperty('eventSource');
 		});
 	});
 

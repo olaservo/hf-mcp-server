@@ -102,6 +102,8 @@ describe('job tasks wiring', () => {
 
 	afterEach(() => {
 		delete process.env.MCP_TASKS_ENABLED;
+		delete process.env.MCP_EVENTS_ENABLED;
+		delete process.env.MCP_TASK_EVENT_SOURCE;
 		vi.clearAllMocks();
 	});
 
@@ -123,6 +125,20 @@ describe('job tasks wiring', () => {
 		const result = await call('tools/call', runCall, TASKS);
 		expect(result).toMatchObject({ resultType: 'task', status: 'working', statusMessage: 'SCHEDULING' });
 		expect(result.taskId).toMatch(/^alice\/job-1\./);
+		expect(result).not.toHaveProperty('eventSource');
 		expect(mocks.executeJobs.mock.calls[0]?.[0]).toMatchObject({ args: { detach: true } });
+	});
+
+	it('adds eventSource only with events and MCP_TASK_EVENT_SOURCE=log_lines on', async () => {
+		process.env.MCP_TASKS_ENABLED = 'true';
+		process.env.MCP_TASK_EVENT_SOURCE = 'log_lines';
+		const both = { ...TASKS, 'io.modelcontextprotocol/events': {} };
+
+		expect(await call('tools/call', runCall, both)).not.toHaveProperty('eventSource');
+
+		process.env.MCP_EVENTS_ENABLED = 'true';
+		expect(await call('tools/call', runCall, both)).toMatchObject({
+			eventSource: { name: 'job.log_lines', input: { job_id: 'job-1', namespace: 'alice' }, initialCursor: '0' },
+		});
 	});
 });
