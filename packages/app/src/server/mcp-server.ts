@@ -59,6 +59,7 @@ import { extractAuthBouquetAndMix } from './utils/auth-utils.js';
 import { ToolSelectionStrategy, type ToolSelectionContext } from './utils/tool-selection-strategy.js';
 import { registerCapabilities } from './utils/capability-utils.js';
 import { jobEventsEnabled, registerJobEvents, supportsEventsProtocol } from './events/job-events.js';
+import { jobTasksEnabled, registerJobTasks } from './tasks/job-tasks.js';
 import { applyResultPostProcessing, type GradioToolCallOptions } from './utils/gradio-tool-caller.js';
 import { registerSkillResources } from './skills/skill-resources.js';
 import { isClientDenied } from '../shared/client-denylist.js';
@@ -987,6 +988,13 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 			registerJobEvents(server, { hfToken, username });
 		}
 
+		// Experimental SEP-2663 tasks for hf_jobs run and uv. Registered after the tools,
+		// because it wraps the tools/call handler.
+		const hasTasks = jobTasksEnabled() && !!hfToken && supportsEventsProtocol(sessionInfo?.protocolVersion);
+		if (hasTasks && hfToken) {
+			registerJobTasks(server, { hfToken, username });
+		}
+
 		logger.info(
 			{
 				mode: toolSelection.mode,
@@ -1000,6 +1008,7 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 		registerCapabilities(server, {
 			hasSkills,
 			hasEvents,
+			hasTasks,
 		});
 
 		finalizeDefinitionTags();

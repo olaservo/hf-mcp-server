@@ -1,6 +1,7 @@
 import { type TransportType } from '../shared/constants.js';
 import { Application } from './application.js';
 import { logger } from './utils/logger.js';
+import { jobTasksEnabled, taskIdSecret } from './tasks/job-tasks.js';
 import { closeTransportLoggers } from './utils/transport-loggers.js';
 import { WebServer } from './web-server.js';
 
@@ -79,6 +80,8 @@ function attachShutdownHandlers(app: Application): void {
 }
 
 export async function runApplication(options: RunApplicationOptions): Promise<void> {
+	// Settle the task id key at startup, so a missing MCP_TASK_SECRET is logged once here.
+	if (jobTasksEnabled()) taskIdSecret();
 	const webServer = new WebServer();
 	const app = new Application({
 		transportType: options.transportType,

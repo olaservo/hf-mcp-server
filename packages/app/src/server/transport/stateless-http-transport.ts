@@ -43,6 +43,7 @@ import {
 	eventsNameHeaderMismatch,
 	jobEventsEnabled,
 } from '../events/job-events.js';
+import { TASK_METHODS } from '../tasks/job-tasks.js';
 import { getProxyToolsConfig } from '../utils/proxy-tools-config.js';
 import { BOUQUET_FALLBACK } from '../../shared/settings.js';
 import {
@@ -87,6 +88,8 @@ const FULL_SERVER_METHODS = new Set([
 	...RESOURCE_METHODS,
 	...SKILL_METHODS,
 	...EVENT_METHODS,
+	// Experimental SEP-2663 methods. The full server registers them only when tasks are enabled.
+	...TASK_METHODS,
 ]);
 // Resource-subscription methods we never support (skills are static — nothing to
 // notify `resources/updated` about). Rejected cheaply before any server is built.

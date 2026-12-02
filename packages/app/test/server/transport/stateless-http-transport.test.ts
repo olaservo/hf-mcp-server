@@ -520,6 +520,10 @@ describe('StatelessHttpTransport', () => {
 			}
 		);
 
+		it.each(['tasks/get', 'tasks/update', 'tasks/cancel'])('should route %s through the full server', (method) => {
+			expect((transport as any).shouldHandle({ method })).toBe(true);
+		});
+
 		it.each(['skills/list', 'skills/get', 'events/list', 'events/poll'])(
 			'should deny %s for blocked clients',
 			(method) => {
