@@ -45,6 +45,7 @@ export * from './types.js';
 export * from './hf-jobs-output-schema.js';
 export * from './jobs-output.js';
 export { JobsApiClient } from './api-client.js';
+export { fetchJobLogs } from './sse-handler.js';
 
 // Import Zod schemas for validation
 import {

@@ -876,6 +876,9 @@ describe('StatelessHttpTransport', () => {
 					params: { name: 'job.status_changed', arguments: { job_id: 'job-1' } },
 				})
 			).toBe('events/poll:job.status_changed');
+			expect(
+				(transport as any).extractMethodForTracking({ method: 'events/poll', params: { name: 'job.log_lines' } })
+			).toBe('events/poll:job.log_lines');
 			expect((transport as any).extractMethodForTracking({ method: 'events/poll', params: { name: 'made.up' } })).toBe(
 				'events/poll:[unknown]'
 			);
@@ -1009,6 +1012,7 @@ describe('StatelessHttpTransport', () => {
 							polledJobs.push(jobId);
 							return { id: jobId, status: { stage: 'COMPLETED' }, finishedAt: '2026-11-12T10:00:00Z' };
 						},
+						readLogs: async () => [],
 					},
 				});
 				return { server, enabledToolIds: [] };
@@ -1037,7 +1041,10 @@ describe('StatelessHttpTransport', () => {
 					{ method: 'events/list', params: {} },
 					z.looseObject({ events: z.array(z.looseObject({ name: z.string(), delivery: z.array(z.string()) })) })
 				);
-				expect(listed.events).toEqual([expect.objectContaining({ name: 'job.status_changed', delivery: ['poll'] })]);
+				expect(listed.events).toEqual([
+					expect.objectContaining({ name: 'job.status_changed', delivery: ['poll'] }),
+					expect.objectContaining({ name: 'job.log_lines', delivery: ['poll'] }),
+				]);
 
 				const polled = await client.request(
 					{

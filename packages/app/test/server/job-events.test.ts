@@ -5,10 +5,12 @@ import {
 	EVENTS_LIST_METHOD,
 	EVENTS_POLL_METHOD,
 	eventsNameHeaderMismatch,
+	JOB_LOG_LINES,
 	JOB_STATUS_CHANGED,
 	jobEventsEnabled,
 	registerJobEvents,
 	supportsEventsProtocol,
+	type JobLogReader,
 	type JobStatusReader,
 } from '../../src/server/events/job-events.js';
 
@@ -24,10 +26,14 @@ interface PollResult {
 	nextPollMs: number;
 }
 
-function setup(getJob: JobStatusReader['getJob']): {
+function setup(
+	getJob: JobStatusReader['getJob'],
+	readLogs: JobLogReader['readLogs'] = () => Promise.resolve([])
+): {
 	list: RequestHandler;
 	poll: (params: Record<string, unknown>) => Promise<PollResult>;
 	calls: Array<[string, string | undefined]>;
+	logReads: Array<[string, string | undefined, number]>;
 } {
 	const handlers = new Map<string, RequestHandler>();
 	const server = {
@@ -38,6 +44,7 @@ function setup(getJob: JobStatusReader['getJob']): {
 		},
 	} as unknown as McpServer;
 	const calls: Array<[string, string | undefined]> = [];
+	const logReads: Array<[string, string | undefined, number]> = [];
 	registerJobEvents(server, {
 		hfToken: 'hf_test',
 		username: 'alice',
@@ -46,13 +53,17 @@ function setup(getJob: JobStatusReader['getJob']): {
 				calls.push([jobId, namespace]);
 				return getJob(jobId, namespace);
 			},
+			readLogs: (jobId, namespace, maxDurationMs) => {
+				logReads.push([jobId, namespace, maxDurationMs]);
+				return readLogs(jobId, namespace, maxDurationMs);
+			},
 		},
 		now: () => new Date('2026-11-12T10:00:00Z'),
 	});
 	const list = handlers.get(EVENTS_LIST_METHOD);
 	const poll = handlers.get(EVENTS_POLL_METHOD);
 	if (!list || !poll) throw new Error('event handlers were not registered');
-	return { list, poll: (params) => poll(params) as Promise<PollResult>, calls };
+	return { list, poll: (params) => poll(params) as Promise<PollResult>, calls, logReads };
 }
 
 function job(stage: string, extra: Partial<Job> = {}): Job {
@@ -86,15 +97,17 @@ describe('job events', () => {
 		expect(eventsNameHeaderMismatch({ method: 'tools/call', params: { name: 'x' } }, undefined)).toBeNull();
 	});
 
-	it('lists one poll-only event type', () => {
+	it('lists the poll-only event types', () => {
 		const { list } = setup(() => Promise.resolve(job('RUNNING')));
 
 		const result = list({}) as { resultType: string; events: Array<Record<string, unknown>> };
 
 		expect(result.resultType).toBe('complete');
-		expect(result.events).toHaveLength(1);
+		expect(result.events).toHaveLength(2);
 		expect(result.events[0]).toMatchObject({ name: JOB_STATUS_CHANGED, delivery: ['poll'] });
 		expect(result.events[0]?.inputSchema).toMatchObject({ required: ['job_id'] });
+		expect(result.events[1]).toMatchObject({ name: JOB_LOG_LINES, delivery: ['poll'] });
+		expect(result.events[1]?.payloadSchema).toMatchObject({ required: ['lines', 'stage'] });
 	});
 
 	it('starts from now when no cursor is supplied', async () => {
@@ -193,5 +206,123 @@ describe('job events', () => {
 		await expect(failing(401)).rejects.toMatchObject({ code: -32024 });
 		await expect(failing(404)).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
 		await expect(failing(503)).rejects.toBeInstanceOf(HfApiError);
+	});
+
+	describe('job.log_lines', () => {
+		const lines = ['step 1', 'step 2', 'step 3'];
+
+		it('replays from the first line when the cursor is "0"', async () => {
+			const { poll, logReads } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines)
+			);
+
+			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '0' });
+
+			expect(result).toEqual({
+				resultType: 'complete',
+				events: [
+					{
+						eventId: 'job-1:log:0-3',
+						name: JOB_LOG_LINES,
+						timestamp: '2026-11-12T10:00:00.000Z',
+						data: { lines, stage: 'RUNNING' },
+					},
+				],
+				cursor: '3',
+				truncated: false,
+				hasMore: false,
+				nextPollMs: 10_000,
+			});
+			// A running job's stream is followed for a short window, from the job owner's namespace.
+			expect(logReads).toEqual([['job-1', 'alice', 2_000]]);
+		});
+
+		it('delivers only the lines past the cursor', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines)
+			);
+
+			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '2' });
+
+			expect(result.events).toHaveLength(1);
+			expect(result.events[0]).toMatchObject({ eventId: 'job-1:log:2-3', data: { lines: ['step 3'] } });
+			expect(result.cursor).toBe('3');
+		});
+
+		it('returns no occurrence and keeps the cursor when nothing is new', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines)
+			);
+
+			const caughtUp = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '3' });
+			expect(caughtUp.events).toEqual([]);
+			expect(caughtUp.cursor).toBe('3');
+
+			// The short window on a running job can stop before the cursor. That is not a gap.
+			const short = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '5' });
+			expect(short.events).toEqual([]);
+			expect(short).toMatchObject({ cursor: '5', truncated: false });
+		});
+
+		it('starts from now when no cursor is supplied', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines)
+			);
+
+			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' } });
+
+			expect(result.events).toEqual([]);
+			expect(result.cursor).toBe('3');
+		});
+
+		it('reads a finished job to the end and slows polling', async () => {
+			const { poll, logReads } = setup(
+				() => Promise.resolve(job('COMPLETED')),
+				() => Promise.resolve([...lines, '===== Job finished: status=COMPLETED ====='])
+			);
+
+			const result = await poll({
+				name: JOB_LOG_LINES,
+				arguments: { job_id: 'job-1', namespace: 'acme' },
+				cursor: '3',
+			});
+
+			expect(result.events[0]?.data).toEqual({
+				lines: ['===== Job finished: status=COMPLETED ====='],
+				stage: 'COMPLETED',
+			});
+			expect(result).toMatchObject({ cursor: '4', truncated: false, nextPollMs: 600_000 });
+			expect(logReads).toEqual([['job-1', 'acme', 30_000]]);
+		});
+
+		it('reports a cursor past the end of a finished log as truncated', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('ERROR')),
+				() => Promise.resolve(lines)
+			);
+
+			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '9' });
+
+			expect(result).toMatchObject({ events: [], cursor: '3', truncated: true });
+		});
+
+		it('redacts the caller token and rejects a malformed cursor', async () => {
+			const { poll, calls } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(['token=hf_test'])
+			);
+
+			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '0' });
+			expect(result.events[0]?.data).toMatchObject({ lines: ['token=<redacted>'] });
+
+			await expect(
+				poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: 'RUNNING' })
+			).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
+			expect(calls).toHaveLength(1);
+		});
 	});
 });

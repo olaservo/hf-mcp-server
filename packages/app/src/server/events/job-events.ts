@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { ProtocolError, ProtocolErrorCode, type McpServer, type ServerResult } from '@modelcontextprotocol/server';
-import { HfApiError, JobsApiClient } from '@llmindset/hf-mcp';
+import {
+	HfApiError,
+	JobsApiClient,
+	collectSensitiveValues,
+	fetchJobLogs,
+	redactSensitiveText,
+} from '@llmindset/hf-mcp';
 import { logger } from '../utils/logger.js';
 
 // Experimental MCP Events extension (SEP-3415), poll delivery only.
@@ -8,6 +14,8 @@ export const EVENTS_EXTENSION = 'io.modelcontextprotocol/events';
 export const EVENTS_LIST_METHOD = 'events/list';
 export const EVENTS_POLL_METHOD = 'events/poll';
 export const JOB_STATUS_CHANGED = 'job.status_changed';
+export const JOB_LOG_LINES = 'job.log_lines';
+export const JOB_EVENT_NAMES: readonly string[] = [JOB_STATUS_CHANGED, JOB_LOG_LINES];
 
 // SEP-3415 error codes.
 const NOT_FOUND = -32023;
@@ -16,10 +24,15 @@ const FORBIDDEN = -32024;
 // Core transport code for a routing header that disagrees with the body.
 export const HEADER_MISMATCH = -32020;
 
-const TERMINAL_STAGES = new Set(['COMPLETED', 'CANCELED', 'ERROR', 'DELETED']);
+export const TERMINAL_STAGES = new Set(['COMPLETED', 'CANCELED', 'ERROR', 'DELETED']);
 const ACTIVE_POLL_MS = 15_000;
 // A finished job cannot change stage again, so slow the client right down.
 const TERMINAL_POLL_MS = 600_000;
+const LOG_LINES_POLL_MS = 10_000;
+// How long one poll follows the log stream of a running job.
+const RUNNING_LOG_WINDOW_MS = 2_000;
+// Upper bound for reading a finished job's log to the end.
+export const FINISHED_LOG_WINDOW_MS = 30_000;
 
 const EventsListParamsSchema = z.looseObject({
 	cursor: z.string().optional(),
@@ -31,23 +44,25 @@ const EventsPollParamsSchema = z.looseObject({
 	cursor: z.string().nullish(),
 });
 
+const JOB_EVENT_INPUT_SCHEMA = {
+	type: 'object',
+	properties: {
+		job_id: { type: 'string', description: 'Job ID returned by hf_jobs run' },
+		namespace: {
+			type: 'string',
+			description: 'User or organization that owns the job. Defaults to the authenticated user.',
+		},
+	},
+	required: ['job_id'],
+};
+
 const JOB_STATUS_CHANGED_DESCRIPTOR = {
 	name: JOB_STATUS_CHANGED,
 	description:
 		'Fires when a Hugging Face Job changes stage, for example from RUNNING to COMPLETED or ERROR. ' +
 		'Subscribe after starting a job to learn when it finishes without calling hf_jobs inspect.',
 	delivery: ['poll'],
-	inputSchema: {
-		type: 'object',
-		properties: {
-			job_id: { type: 'string', description: 'Job ID returned by hf_jobs run' },
-			namespace: {
-				type: 'string',
-				description: 'User or organization that owns the job. Defaults to the authenticated user.',
-			},
-		},
-		required: ['job_id'],
-	},
+	inputSchema: JOB_EVENT_INPUT_SCHEMA,
 	payloadSchema: {
 		type: 'object',
 		properties: {
@@ -62,25 +77,87 @@ const JOB_STATUS_CHANGED_DESCRIPTOR = {
 	},
 };
 
+const JOB_LOG_LINES_DESCRIPTOR = {
+	name: JOB_LOG_LINES,
+	description:
+		'Delivers new log lines from a Hugging Face Job. The cursor is the number of lines already delivered, ' +
+		'so "0" replays the log from its first line.',
+	delivery: ['poll'],
+	inputSchema: JOB_EVENT_INPUT_SCHEMA,
+	payloadSchema: {
+		type: 'object',
+		properties: {
+			lines: { type: 'array', items: { type: 'string' } },
+			stage: { type: 'string' },
+		},
+		required: ['lines', 'stage'],
+	},
+};
+
+/** The job fields events and tasks read. Environment values and secrets are only used for redaction. */
+export interface JobSnapshot {
+	id: string;
+	status: { stage: string; message?: string | null };
+	owner?: { name?: string };
+	url?: string;
+	createdAt?: string;
+	finishedAt?: string;
+	labels?: Record<string, string>;
+	environment?: Record<string, string>;
+	secrets?: Record<string, string | null>;
+}
+
 /** The slice of the Jobs API client the poll handler needs. */
 export interface JobStatusReader {
-	getJob(
-		jobId: string,
-		namespace?: string
-	): Promise<{
-		id: string;
-		status: { stage: string; message?: string | null };
-		owner?: { name?: string };
-		url?: string;
-		finishedAt?: string;
-	}>;
+	getJob(jobId: string, namespace?: string): Promise<JobSnapshot>;
+}
+
+/** Adds log access for job.log_lines and task results. */
+export interface JobLogReader extends JobStatusReader {
+	/** Reads the job's log from the first line, for at most `maxDurationMs` or until the stream ends. */
+	readLogs(jobId: string, namespace: string | undefined, maxDurationMs: number): Promise<string[]>;
+}
+
+/** Hub-backed log reader. The SSE log stream replays from the first line on every request. */
+export function createJobLogReader(hfToken: string, username?: string): JobLogReader & { client: JobsApiClient } {
+	const client = new JobsApiClient(hfToken, username);
+	return {
+		client,
+		getJob: (jobId, namespace) => client.getJob(jobId, namespace),
+		async readLogs(jobId, namespace, maxDurationMs) {
+			const ns = await client.getNamespace(namespace);
+			const result = await fetchJobLogs(client.getLogsUrl(jobId, ns), {
+				token: hfToken,
+				maxDuration: maxDurationMs,
+				maxLines: Number.MAX_SAFE_INTEGER,
+			});
+			return result.logs;
+		},
+	};
+}
+
+/** Reads a job's log with secrets and the caller's token redacted, following the stream briefly while it runs. */
+export async function readRedactedLogs(
+	jobs: JobLogReader,
+	job: JobSnapshot,
+	namespace: string | undefined,
+	hfToken: string
+): Promise<string[]> {
+	const finished = TERMINAL_STAGES.has(job.status.stage);
+	const lines = await jobs.readLogs(
+		job.id,
+		namespace ?? job.owner?.name,
+		finished ? FINISHED_LOG_WINDOW_MS : RUNNING_LOG_WINDOW_MS
+	);
+	const sensitive = collectSensitiveValues({ environment: job.environment ?? {}, secrets: job.secrets }, [hfToken]);
+	return lines.map((line) => redactSensitiveText(line, sensitive));
 }
 
 interface RegisterJobEventsOptions {
 	hfToken: string;
 	username?: string;
 	/** Test seam; defaults to the Hub Jobs API. */
-	jobs?: JobStatusReader;
+	jobs?: JobLogReader;
 	now?: () => Date;
 }
 
@@ -110,21 +187,33 @@ export function supportsEventsProtocol(protocolVersion: string | undefined): boo
 	return protocolVersion !== undefined && protocolVersion >= '2026-07-28';
 }
 
+/** Maps Hub failures on a job lookup onto protocol errors shared by events and tasks. */
+export function jobLookupError(error: unknown, jobId: string): unknown {
+	if (error instanceof HfApiError && (error.status === 401 || error.status === 403)) {
+		return new ProtocolError(FORBIDDEN as ProtocolErrorCode, 'Forbidden', { reason: 'No access to this job' });
+	}
+	if (error instanceof HfApiError && error.status === 404) {
+		return new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown job: ${jobId}`);
+	}
+	return error;
+}
+
 export function registerJobEvents(server: McpServer, options: RegisterJobEventsOptions): void {
-	const jobs = options.jobs ?? new JobsApiClient(options.hfToken, options.username);
+	const jobs = options.jobs ?? createJobLogReader(options.hfToken, options.username);
 	const now = options.now ?? (() => new Date());
 
 	server.server.setRequestHandler(
 		EVENTS_LIST_METHOD,
 		{ params: EventsListParamsSchema },
-		(): ServerResult => ({ resultType: 'complete', events: [JOB_STATUS_CHANGED_DESCRIPTOR] }) as ServerResult
+		(): ServerResult =>
+			({ resultType: 'complete', events: [JOB_STATUS_CHANGED_DESCRIPTOR, JOB_LOG_LINES_DESCRIPTOR] }) as ServerResult
 	);
 
 	server.server.setRequestHandler(
 		EVENTS_POLL_METHOD,
 		{ params: EventsPollParamsSchema },
 		async ({ name, arguments: args, cursor }): Promise<ServerResult> => {
-			if (name !== JOB_STATUS_CHANGED) {
+			if (!JOB_EVENT_NAMES.includes(name)) {
 				throw new ProtocolError(NOT_FOUND as ProtocolErrorCode, 'NotFound', { kind: 'event' });
 			}
 			const jobId = args?.job_id;
@@ -135,18 +224,18 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 			if (namespace !== undefined && typeof namespace !== 'string') {
 				throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'namespace must be a string');
 			}
+			const delivered = name === JOB_LOG_LINES ? parseLineCursor(cursor) : undefined;
 
-			let job: Awaited<ReturnType<JobStatusReader['getJob']>>;
+			let job: JobSnapshot;
 			try {
 				job = await jobs.getJob(jobId, namespace);
 			} catch (error) {
-				if (error instanceof HfApiError && (error.status === 401 || error.status === 403)) {
-					throw new ProtocolError(FORBIDDEN as ProtocolErrorCode, 'Forbidden', { reason: 'No access to this job' });
-				}
-				if (error instanceof HfApiError && error.status === 404) {
-					throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Unknown job: ${jobId}`);
-				}
-				throw error;
+				throw jobLookupError(error, jobId);
+			}
+
+			if (name === JOB_LOG_LINES) {
+				const lines = await readRedactedLogs(jobs, job, namespace, options.hfToken);
+				return pollLogLines(job, lines, delivered, now);
 			}
 
 			const stage = job.status.stage;
@@ -183,4 +272,43 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 	);
 
 	logger.debug('registered job events');
+}
+
+/** The job.log_lines cursor is a count of delivered lines. No cursor means "start from now". */
+function parseLineCursor(cursor: string | null | undefined): number | undefined {
+	if (cursor === undefined || cursor === null) return undefined;
+	if (!/^\d+$/.test(cursor)) {
+		throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'job.log_lines cursor must be a line count');
+	}
+	return Number(cursor);
+}
+
+function pollLogLines(job: JobSnapshot, lines: string[], delivered: number | undefined, now: () => Date): ServerResult {
+	const stage = job.status.stage;
+	const finished = TERMINAL_STAGES.has(stage);
+	const from = delivered ?? lines.length;
+	// A running job's stream is read for a short window, so it can stop short of the cursor.
+	// For a finished job the whole log was read, and a cursor past its end is a gap.
+	const truncated = finished && from > lines.length;
+	const start = truncated ? lines.length : from;
+	const fresh = lines.slice(start);
+	const cursor = String(start + fresh.length);
+	return {
+		resultType: 'complete',
+		events:
+			fresh.length > 0
+				? [
+						{
+							eventId: `${job.id}:log:${start}-${start + fresh.length}`,
+							name: JOB_LOG_LINES,
+							timestamp: now().toISOString(),
+							data: { lines: fresh, stage },
+						},
+					]
+				: [],
+		cursor,
+		truncated,
+		hasMore: false,
+		nextPollMs: finished ? TERMINAL_POLL_MS : LOG_LINES_POLL_MS,
+	} as ServerResult;
 }
