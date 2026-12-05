@@ -1048,6 +1048,7 @@ describe('StatelessHttpTransport', () => {
 				expect(listed.events).toEqual([
 					expect.objectContaining({ name: 'job.status_changed', delivery: ['poll'] }),
 					expect.objectContaining({ name: 'job.log_lines', delivery: ['poll'] }),
+					expect.objectContaining({ name: 'job.metrics', delivery: ['poll'] }),
 				]);
 
 				const polled = await client.request(

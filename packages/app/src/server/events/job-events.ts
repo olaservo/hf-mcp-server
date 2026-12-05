@@ -15,7 +15,11 @@ export const EVENTS_LIST_METHOD = 'events/list';
 export const EVENTS_POLL_METHOD = 'events/poll';
 export const JOB_STATUS_CHANGED = 'job.status_changed';
 export const JOB_LOG_LINES = 'job.log_lines';
-export const JOB_EVENT_NAMES: readonly string[] = [JOB_STATUS_CHANGED, JOB_LOG_LINES];
+export const JOB_METRICS = 'job.metrics';
+export const JOB_EVENT_NAMES: readonly string[] = [JOB_STATUS_CHANGED, JOB_LOG_LINES, JOB_METRICS];
+const LINE_CURSOR_EVENTS: readonly string[] = [JOB_LOG_LINES, JOB_METRICS];
+// Lines that report an evaluation metric, such as eval_loss.
+const METRIC_LINE = /\beval_\w+\b/;
 
 // SEP-3415 error codes.
 const NOT_FOUND = -32023;
@@ -77,21 +81,34 @@ const JOB_STATUS_CHANGED_DESCRIPTOR = {
 	},
 };
 
+const LOG_LINES_PAYLOAD_SCHEMA = {
+	type: 'object',
+	properties: {
+		lines: { type: 'array', items: { type: 'string' } },
+		stage: { type: 'string' },
+	},
+	required: ['lines', 'stage'],
+};
+
 const JOB_LOG_LINES_DESCRIPTOR = {
 	name: JOB_LOG_LINES,
 	description:
-		'Delivers new log lines from a Hugging Face Job. The cursor is the number of lines already delivered, ' +
-		'so "0" replays the log from its first line.',
+		'Every new log line from a Hugging Face Job, in batches, including setup output and progress lines. ' +
+		'The cursor is the number of lines already read, so "0" replays the log from its first line.',
 	delivery: ['poll'],
 	inputSchema: JOB_EVENT_INPUT_SCHEMA,
-	payloadSchema: {
-		type: 'object',
-		properties: {
-			lines: { type: 'array', items: { type: 'string' } },
-			stage: { type: 'string' },
-		},
-		required: ['lines', 'stage'],
-	},
+	payloadSchema: LOG_LINES_PAYLOAD_SCHEMA,
+};
+
+const JOB_METRICS_DESCRIPTOR = {
+	name: JOB_METRICS,
+	description:
+		'Only the log lines from a Hugging Face Job that report an evaluation metric (for example eval_loss), ' +
+		'usually one per epoch. Other lines are skipped. The cursor is the number of log lines already read, ' +
+		'so "0" replays from the first line.',
+	delivery: ['poll'],
+	inputSchema: JOB_EVENT_INPUT_SCHEMA,
+	payloadSchema: LOG_LINES_PAYLOAD_SCHEMA,
 };
 
 /** The job fields events and tasks read. Environment values and secrets are only used for redaction. */
@@ -206,7 +223,10 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 		EVENTS_LIST_METHOD,
 		{ params: EventsListParamsSchema },
 		(): ServerResult =>
-			({ resultType: 'complete', events: [JOB_STATUS_CHANGED_DESCRIPTOR, JOB_LOG_LINES_DESCRIPTOR] }) as ServerResult
+			({
+				resultType: 'complete',
+				events: [JOB_STATUS_CHANGED_DESCRIPTOR, JOB_LOG_LINES_DESCRIPTOR, JOB_METRICS_DESCRIPTOR],
+			}) as ServerResult
 	);
 
 	server.server.setRequestHandler(
@@ -224,7 +244,8 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 			if (namespace !== undefined && typeof namespace !== 'string') {
 				throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'namespace must be a string');
 			}
-			const delivered = name === JOB_LOG_LINES ? parseLineCursor(cursor) : undefined;
+			const lineCursor = LINE_CURSOR_EVENTS.includes(name);
+			const delivered = lineCursor ? parseLineCursor(name, cursor) : undefined;
 
 			let job: JobSnapshot;
 			try {
@@ -233,9 +254,9 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 				throw jobLookupError(error, jobId);
 			}
 
-			if (name === JOB_LOG_LINES) {
+			if (lineCursor) {
 				const lines = await readRedactedLogs(jobs, job, namespace, options.hfToken);
-				return pollLogLines(job, lines, delivered, now);
+				return pollLogLines(name, job, lines, delivered, now);
 			}
 
 			const stage = job.status.stage;
@@ -274,16 +295,22 @@ export function registerJobEvents(server: McpServer, options: RegisterJobEventsO
 	logger.debug('registered job events');
 }
 
-/** The job.log_lines cursor is a count of delivered lines. No cursor means "start from now". */
-function parseLineCursor(cursor: string | null | undefined): number | undefined {
+/** The job.log_lines and job.metrics cursor is a count of log lines read. No cursor means "start from now". */
+function parseLineCursor(name: string, cursor: string | null | undefined): number | undefined {
 	if (cursor === undefined || cursor === null) return undefined;
 	if (!/^\d+$/.test(cursor)) {
-		throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'job.log_lines cursor must be a line count');
+		throw new ProtocolError(ProtocolErrorCode.InvalidParams, `${name} cursor must be a line count`);
 	}
 	return Number(cursor);
 }
 
-function pollLogLines(job: JobSnapshot, lines: string[], delivered: number | undefined, now: () => Date): ServerResult {
+function pollLogLines(
+	name: string,
+	job: JobSnapshot,
+	lines: string[],
+	delivered: number | undefined,
+	now: () => Date
+): ServerResult {
 	const stage = job.status.stage;
 	const finished = TERMINAL_STAGES.has(stage);
 	const from = delivered ?? lines.length;
@@ -292,21 +319,23 @@ function pollLogLines(job: JobSnapshot, lines: string[], delivered: number | und
 	const truncated = finished && from > lines.length;
 	const start = truncated ? lines.length : from;
 	const fresh = lines.slice(start);
-	const cursor = String(start + fresh.length);
+	const end = start + fresh.length;
+	// job.metrics skips the other lines, but its cursor still moves past them.
+	const delivering = name === JOB_METRICS ? fresh.filter((line) => METRIC_LINE.test(line)) : fresh;
 	return {
 		resultType: 'complete',
 		events:
-			fresh.length > 0
+			delivering.length > 0
 				? [
 						{
-							eventId: `${job.id}:log:${start}-${start + fresh.length}`,
-							name: JOB_LOG_LINES,
+							eventId: `${job.id}:${name === JOB_METRICS ? 'metrics' : 'log'}:${start}-${end}`,
+							name,
 							timestamp: now().toISOString(),
-							data: { lines: fresh, stage },
+							data: { lines: delivering, stage },
 						},
 					]
 				: [],
-		cursor,
+		cursor: String(end),
 		truncated,
 		hasMore: false,
 		nextPollMs: finished ? TERMINAL_POLL_MS : LOG_LINES_POLL_MS,

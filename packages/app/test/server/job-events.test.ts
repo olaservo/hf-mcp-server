@@ -6,6 +6,7 @@ import {
 	EVENTS_POLL_METHOD,
 	eventsNameHeaderMismatch,
 	JOB_LOG_LINES,
+	JOB_METRICS,
 	JOB_STATUS_CHANGED,
 	jobEventsEnabled,
 	registerJobEvents,
@@ -103,11 +104,13 @@ describe('job events', () => {
 		const result = list({}) as { resultType: string; events: Array<Record<string, unknown>> };
 
 		expect(result.resultType).toBe('complete');
-		expect(result.events).toHaveLength(2);
+		expect(result.events).toHaveLength(3);
 		expect(result.events[0]).toMatchObject({ name: JOB_STATUS_CHANGED, delivery: ['poll'] });
 		expect(result.events[0]?.inputSchema).toMatchObject({ required: ['job_id'] });
 		expect(result.events[1]).toMatchObject({ name: JOB_LOG_LINES, delivery: ['poll'] });
 		expect(result.events[1]?.payloadSchema).toMatchObject({ required: ['lines', 'stage'] });
+		expect(result.events[2]).toMatchObject({ name: JOB_METRICS, delivery: ['poll'] });
+		expect(result.events[2]?.payloadSchema).toMatchObject({ required: ['lines', 'stage'] });
 	});
 
 	it('starts from now when no cursor is supplied', async () => {
@@ -323,6 +326,66 @@ describe('job events', () => {
 				poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: 'RUNNING' })
 			).rejects.toMatchObject({ code: ProtocolErrorCode.InvalidParams });
 			expect(calls).toHaveLength(1);
+		});
+	});
+
+	describe('job.metrics', () => {
+		const lines = [
+			'Downloading model',
+			"{'loss': 0.9, 'epoch': 1.0}",
+			"{'eval_loss': 0.71, 'eval_runtime': 1.2, 'epoch': 1.0}",
+			'step 20/40',
+			"{'eval_loss': 0.65, 'epoch': 2.0}",
+			'retrieval_loss=0.3',
+		];
+
+		it('delivers only metric lines and counts every line in the cursor', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines)
+			);
+
+			const result = await poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: '0' });
+
+			expect(result).toEqual({
+				resultType: 'complete',
+				events: [
+					{
+						eventId: 'job-1:metrics:0-6',
+						name: JOB_METRICS,
+						timestamp: '2026-11-12T10:00:00.000Z',
+						data: { lines: [lines[2], lines[4]], stage: 'RUNNING' },
+					},
+				],
+				cursor: '6',
+				truncated: false,
+				hasMore: false,
+				nextPollMs: 10_000,
+			});
+		});
+
+		it('advances the cursor past skipped lines when none match', async () => {
+			const { poll } = setup(
+				() => Promise.resolve(job('RUNNING')),
+				() => Promise.resolve(lines.slice(0, 2))
+			);
+
+			const result = await poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: '0' });
+
+			expect(result).toMatchObject({ events: [], cursor: '2', truncated: false });
+
+			const repeat = await poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: result.cursor });
+			expect(repeat).toMatchObject({ events: [], cursor: '2' });
+		});
+
+		it('rejects a malformed cursor', async () => {
+			const { poll, calls } = setup(() => Promise.resolve(job('RUNNING')));
+
+			await expect(poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: 'x' })).rejects.toMatchObject({
+				code: ProtocolErrorCode.InvalidParams,
+				message: expect.stringContaining('job.metrics cursor'),
+			});
+			expect(calls).toEqual([]);
 		});
 	});
 });
