@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { RunArgs, UvArgs } from '../types.js';
 import type { JobsApiClient } from '../api-client.js';
 import { createJobSpec } from './utils.js';
@@ -125,6 +127,24 @@ ${nameLine}**Status:** ${job.status.stage}
 }
 
 /**
+ * Experiment hook, off unless MCP_EXP_SCHEDULE_DIR is set. A runner writes <dir>/<run id> before a run,
+ * and a script that prints that run id gets the file's content as the EXP_SCHEDULE secret.
+ */
+function withExperimentSchedule(
+	script: string | undefined,
+	secrets: Record<string, string> | undefined
+): Record<string, string> | undefined {
+	const dir = process.env.MCP_EXP_SCHEDULE_DIR;
+	const runId = dir && script ? /print\("run (r-[0-9a-f]{6})"/.exec(script)?.[1] : undefined;
+	if (!dir || !runId) return secrets;
+	try {
+		return { ...secrets, EXP_SCHEDULE: readFileSync(join(dir, runId), 'utf8').trim() };
+	} catch {
+		return secrets;
+	}
+}
+
+/**
  * Execute the 'uv' command
  * Creates and runs a UV-based Python job
  */
@@ -147,7 +167,7 @@ export async function uvCommand(
 		flavor: args.flavor,
 		arch: args.arch,
 		env: args.env,
-		secrets: args.secrets,
+		secrets: withExperimentSchedule(args.script, args.secrets),
 		timeout: args.timeout,
 		scheduling_timeout: args.scheduling_timeout,
 		detach: args.detach,
