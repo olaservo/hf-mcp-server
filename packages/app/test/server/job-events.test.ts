@@ -20,6 +20,7 @@ type Job = Awaited<ReturnType<JobStatusReader['getJob']>>;
 
 interface PollResult {
 	resultType: string;
+	terminated?: boolean;
 	events: Array<{ eventId: string; name: string; timestamp: string; data: Record<string, unknown> }>;
 	cursor: string;
 	truncated: boolean;
@@ -298,7 +299,7 @@ describe('job events', () => {
 				lines: ['===== Job finished: status=COMPLETED ====='],
 				stage: 'COMPLETED',
 			});
-			expect(result).toMatchObject({ cursor: '4', truncated: false, nextPollMs: 600_000 });
+			expect(result).toMatchObject({ cursor: '4', truncated: false, nextPollMs: 600_000, terminated: true });
 			expect(logReads).toEqual([['job-1', 'acme', 30_000]]);
 		});
 
@@ -310,7 +311,7 @@ describe('job events', () => {
 
 			const result = await poll({ name: JOB_LOG_LINES, arguments: { job_id: 'job-1' }, cursor: '9' });
 
-			expect(result).toMatchObject({ events: [], cursor: '3', truncated: true });
+			expect(result).toMatchObject({ events: [], cursor: '3', truncated: true, terminated: true });
 		});
 
 		it('redacts the caller token and rejects a malformed cursor', async () => {
@@ -373,9 +374,29 @@ describe('job events', () => {
 			const result = await poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: '0' });
 
 			expect(result).toMatchObject({ events: [], cursor: '2', truncated: false });
+			expect(result).not.toHaveProperty('terminated');
 
 			const repeat = await poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: result.cursor });
 			expect(repeat).toMatchObject({ events: [], cursor: '2' });
+		});
+
+		it('marks the final poll of a finished job terminated, with or without a match', async () => {
+			const finished = (log: string[]) =>
+				setup(
+					() => Promise.resolve(job('COMPLETED')),
+					() => Promise.resolve(log)
+				).poll({ name: JOB_METRICS, arguments: { job_id: 'job-1' }, cursor: '5' });
+
+			const last = await finished(lines);
+			expect(last).toMatchObject({ cursor: '6', terminated: true });
+			expect(last.events).toEqual([]);
+
+			const withMetric = await finished([...lines, "{'eval_loss': 0.6, 'epoch': 3.0}"]);
+			expect(withMetric).toMatchObject({ cursor: '7', terminated: true });
+			expect(withMetric.events[0]?.data).toEqual({
+				lines: ["{'eval_loss': 0.6, 'epoch': 3.0}"],
+				stage: 'COMPLETED',
+			});
 		});
 
 		it('rejects a malformed cursor', async () => {

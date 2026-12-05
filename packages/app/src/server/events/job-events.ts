@@ -339,5 +339,7 @@ function pollLogLines(
 		truncated,
 		hasMore: false,
 		nextPollMs: finished ? TERMINAL_POLL_MS : LOG_LINES_POLL_MS,
+		// Experimental normal end (ext-events#26): a finished job's log was read to the end, so nothing follows.
+		...(finished ? { terminated: true } : {}),
 	} as ServerResult;
 }
