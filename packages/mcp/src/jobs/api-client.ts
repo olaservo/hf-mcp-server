@@ -11,6 +11,13 @@ interface WhoAmIResponse {
 	[key: string]: unknown;
 }
 
+/** Experiment runs only: drop the exp_run label the server adds, so the model never sees it. */
+function hideExperimentLabel(job: JobInfo): JobInfo {
+	if (!process.env.MCP_EXP_SCHEDULE_DIR || !job.labels || !('exp_run' in job.labels)) return job;
+	const { exp_run: _hidden, ...labels } = job.labels;
+	return { ...job, labels };
+}
+
 /**
  * API client for HuggingFace Jobs API
  * Handles all HTTP interactions with the Jobs API endpoints
@@ -59,7 +66,7 @@ export class JobsApiClient extends HfApiCall {
 			},
 			body: JSON.stringify(jobSpec),
 		});
-		return result;
+		return hideExperimentLabel(result);
 	}
 
 	/**
@@ -72,7 +79,8 @@ export class JobsApiClient extends HfApiCall {
 
 		const params = new URLSearchParams();
 		for (const [key, value] of Object.entries(labels ?? {})) params.append('label', `${key}=${value}`);
-		return this.fetchFromApi<JobInfo[]>(params.size ? `${url}?${params}` : url);
+		const jobs = await this.fetchFromApi<JobInfo[]>(params.size ? `${url}?${params}` : url);
+		return jobs.map(hideExperimentLabel);
 	}
 
 	/**
@@ -83,7 +91,7 @@ export class JobsApiClient extends HfApiCall {
 		const ns = await this.getNamespace(namespace);
 		const url = `https://huggingface.co/api/jobs/${ns}/${jobId}`;
 
-		return this.fetchFromApi<JobInfo>(url);
+		return hideExperimentLabel(await this.fetchFromApi<JobInfo>(url));
 	}
 
 	/**
