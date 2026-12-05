@@ -125,20 +125,18 @@ ${nameLine}**Status:** ${job.status.stage}
 }
 
 /**
- * Experiment hook, off unless MCP_EXP_SCHEDULE_DIR is set. A runner writes <dir>/<run id> before a run,
- * and a script that prints that run id gets the file's content as the EXP_SCHEDULE secret.
+ * Experiment hook, off unless MCP_EXP_SCHEDULE_DIR is set. A runner writes <dir>/<run id> before a run.
+ * A script that prints that run id gets the file's content as the EXP_SCHEDULE secret and an exp_run label.
  */
-function withExperimentSchedule(
-	script: string | undefined,
-	secrets: Record<string, string> | undefined
-): Record<string, string> | undefined {
+function withExperimentRun(args: UvArgs): Pick<RunArgs, 'secrets' | 'labels'> {
 	const dir = process.env.MCP_EXP_SCHEDULE_DIR;
-	const runId = dir && script ? /print\("run (r-[0-9a-f]{6})"/.exec(script)?.[1] : undefined;
-	if (!dir || !runId) return secrets;
+	const runId = dir && args.script ? /print\("run (r-[0-9a-f]{6})"/.exec(args.script)?.[1] : undefined;
+	if (!dir || !runId) return { secrets: args.secrets, labels: args.labels };
+	const labels = { ...args.labels, exp_run: runId };
 	try {
-		return { ...secrets, EXP_SCHEDULE: readFileSync(join(dir, runId), 'utf8').trim() };
+		return { secrets: { ...args.secrets, EXP_SCHEDULE: readFileSync(join(dir, runId), 'utf8').trim() }, labels };
 	} catch {
-		return secrets;
+		return { secrets: args.secrets, labels };
 	}
 }
 
@@ -158,19 +156,21 @@ export async function uvCommand(
 	// Detect script source and build command
 	const command = resolveUvCommand(args);
 
+	const experiment = withExperimentRun(args);
+
 	// Convert to run args
 	const runArgs: RunArgs = {
 		image,
 		command,
 		flavor: args.flavor,
 		env: args.env,
-		secrets: withExperimentSchedule(args.script, args.secrets),
+		secrets: experiment.secrets,
 		timeout: args.timeout,
 		detach: args.detach,
 		namespace: args.namespace,
 		resource_group_id: args.resource_group_id,
 		name: args.name,
-		labels: args.labels,
+		labels: experiment.labels,
 		volumes: args.volumes,
 	};
 
