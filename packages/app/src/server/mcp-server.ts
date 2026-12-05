@@ -59,7 +59,7 @@ import { extractAuthBouquetAndMix } from './utils/auth-utils.js';
 import { ToolSelectionStrategy, type ToolSelectionContext } from './utils/tool-selection-strategy.js';
 import { registerCapabilities } from './utils/capability-utils.js';
 import { jobEventsEnabled, registerJobEvents, supportsEventsProtocol } from './events/job-events.js';
-import { jobTasksEnabled, registerJobTasks, taskEventSourceEnabled } from './tasks/job-tasks.js';
+import { jobTasksEnabled, registerJobTasks, taskEventStreamMode } from './tasks/job-tasks.js';
 import { applyResultPostProcessing, type GradioToolCallOptions } from './utils/gradio-tool-caller.js';
 import { registerSkillResources } from './skills/skill-resources.js';
 import { isClientDenied } from '../shared/client-denylist.js';
@@ -992,7 +992,7 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 		// because it wraps the tools/call handler.
 		const hasTasks = jobTasksEnabled() && !!hfToken && supportsEventsProtocol(sessionInfo?.protocolVersion);
 		if (hasTasks && hfToken) {
-			registerJobTasks(server, { hfToken, username, eventSource: hasEvents && taskEventSourceEnabled() });
+			registerJobTasks(server, { hfToken, username, eventStream: hasEvents ? taskEventStreamMode() : undefined });
 		}
 
 		logger.info(

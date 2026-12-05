@@ -17,6 +17,7 @@ import {
 import {
 	EVENTS_EXTENSION,
 	JOB_LOG_LINES,
+	JOB_METRICS,
 	TERMINAL_STAGES,
 	createJobLogReader,
 	readRedactedLogs,
@@ -45,9 +46,13 @@ export function jobTasksEnabled(): boolean {
 	return process.env.MCP_TASKS_ENABLED === 'true';
 }
 
-/** Adds the draft `eventSource` field (ext-events PR #2) to task creation results. */
-export function taskEventSourceEnabled(): boolean {
-	return process.env.MCP_TASK_EVENT_SOURCE === 'log_lines';
+export type TaskEventStreamMode = 'log_lines' | 'metrics';
+const TASK_EVENT_STREAM_MODES: readonly string[] = ['log_lines', 'metrics'];
+
+/** Which job event stream non-terminal tasks link to, following the draft in ext-events PR #2. */
+export function taskEventStreamMode(): TaskEventStreamMode | undefined {
+	const mode = process.env.MCP_TASK_EVENT_STREAM;
+	return mode && TASK_EVENT_STREAM_MODES.includes(mode) ? (mode as TaskEventStreamMode) : undefined;
 }
 
 let processSecret: Buffer | undefined;
@@ -125,8 +130,8 @@ export interface JobTaskBackend extends JobLogReader {
 interface RegisterJobTasksOptions {
 	hfToken: string;
 	username?: string;
-	/** Add `eventSource` for job.log_lines when the request also declared the events extension. */
-	eventSource?: boolean;
+	/** Link non-terminal tasks to this stream when the request also declared the events extension. */
+	eventStream?: TaskEventStreamMode;
 	/** Test seams; default to the Hub Jobs API, the process clock and the process secret. */
 	jobs?: JobTaskBackend;
 	now?: () => Date;
@@ -215,7 +220,9 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
 				pollIntervalMs: TASK_POLL_INTERVAL_MS,
 			};
 			if (CANCELLED_STAGES.has(stage)) return { ...base, status: 'cancelled' } as ServerResult;
-			if (!finished) return { ...base, status: 'working' } as ServerResult;
+			if (!finished) {
+				return { ...base, status: 'working', ...eventStreamFields(options.eventStream, ref, ctx) } as ServerResult;
+			}
 			// A job that ran and failed is still a completed tool call, with isError set.
 			const logs = await readRedactedLogs(jobs, job, ref.namespace, options.hfToken);
 			return { ...base, status: 'completed', result: finishedJobResult(job, logs, options.hfToken) } as ServerResult;
@@ -258,19 +265,26 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
 		lastUpdatedAt: now().toISOString(),
 		ttlMs: TASK_TTL_MS,
 		pollIntervalMs: TASK_POLL_INTERVAL_MS,
-		// The draft requires both sides to have declared events before eventSource is sent.
-		...(options.eventSource && requestDeclaresExtension(ctx, EVENTS_EXTENSION)
-			? {
-					eventSource: {
-						name: JOB_LOG_LINES,
-						input: { job_id: job.id, namespace: job.namespace },
-						initialCursor: '0',
-					},
-				}
-			: {}),
+		...eventStreamFields(options.eventStream, { namespace: job.namespace, jobId: job.id }, ctx),
 	}));
 
 	logger.debug('registered job tasks');
+}
+
+/** The draft's `eventStream` field. It is sent only when the request declared both tasks and events. */
+function eventStreamFields(
+	mode: TaskEventStreamMode | undefined,
+	ref: { namespace: string; jobId: string },
+	ctx: unknown
+): Record<string, unknown> {
+	if (!mode || !requestDeclaresExtension(ctx, EVENTS_EXTENSION)) return {};
+	return {
+		eventStream: {
+			name: mode === 'metrics' ? JOB_METRICS : JOB_LOG_LINES,
+			arguments: { job_id: ref.jobId, namespace: ref.namespace },
+			initialCursor: '0',
+		},
+	};
 }
 
 /**

@@ -14,9 +14,10 @@ import {
 	jobTasksEnabled,
 	registerJobTasks,
 	signTaskId,
-	taskEventSourceEnabled,
+	taskEventStreamMode,
 	verifyTaskId,
 	type JobTaskBackend,
+	type TaskEventStreamMode,
 } from '../../src/server/tasks/job-tasks.js';
 import { registerCapabilities } from '../../src/server/utils/capability-utils.js';
 
@@ -46,7 +47,7 @@ function setup(
 	options: {
 		job?: () => Promise<JobInfo>;
 		logs?: string[];
-		eventSource?: boolean;
+		eventStream?: TaskEventStreamMode;
 		cancel?: () => Promise<void>;
 	} = {}
 ): Harness {
@@ -109,7 +110,7 @@ function setup(
 				jobs,
 				now: () => new Date(NOW),
 				secret: SECRET,
-				eventSource: options.eventSource,
+				eventStream: options.eventStream,
 			});
 			registerCapabilities(server, { hasTasks: true });
 			return server;
@@ -165,6 +166,11 @@ async function rpc(
 	return { status: response.status, body: (await response.json()) as never };
 }
 
+const BOTH = { 'io.modelcontextprotocol/tasks': {}, 'io.modelcontextprotocol/events': {} };
+const STREAM_ARGUMENTS = { job_id: 'job-1', namespace: 'alice' };
+const LOG_LINES_STREAM = { name: 'job.log_lines', arguments: STREAM_ARGUMENTS, initialCursor: '0' };
+const METRICS_STREAM = { name: 'job.metrics', arguments: STREAM_ARGUMENTS, initialCursor: '0' };
+
 const runCall = {
 	name: 'hf_jobs',
 	arguments: { operation: 'run', args: { image: 'python:3.12', command: ['python', '-c', 'print(1)'] } },
@@ -173,16 +179,20 @@ const runCall = {
 describe('job tasks', () => {
 	afterEach(() => {
 		delete process.env.MCP_TASKS_ENABLED;
-		delete process.env.MCP_TASK_EVENT_SOURCE;
+		delete process.env.MCP_TASK_EVENT_STREAM;
 	});
 
-	it('is opt-in, and eventSource needs its own flag', () => {
+	it('is opt-in, and eventStream needs its own variable', () => {
 		expect(jobTasksEnabled()).toBe(false);
-		expect(taskEventSourceEnabled()).toBe(false);
+		expect(taskEventStreamMode()).toBeUndefined();
 		process.env.MCP_TASKS_ENABLED = 'true';
-		process.env.MCP_TASK_EVENT_SOURCE = 'log_lines';
 		expect(jobTasksEnabled()).toBe(true);
-		expect(taskEventSourceEnabled()).toBe(true);
+		for (const mode of ['log_lines', 'metrics']) {
+			process.env.MCP_TASK_EVENT_STREAM = mode;
+			expect(taskEventStreamMode()).toBe(mode);
+		}
+		process.env.MCP_TASK_EVENT_STREAM = 'status';
+		expect(taskEventStreamMode()).toBeUndefined();
 	});
 
 	describe('task ids', () => {
@@ -221,7 +231,7 @@ describe('job tasks', () => {
 			});
 			expect(body.result).not.toHaveProperty('content');
 			expect(body.result).not.toHaveProperty('structuredContent');
-			expect(body.result).not.toHaveProperty('eventSource');
+			expect(body.result).not.toHaveProperty('eventStream');
 			// The job is submitted detached, so the call returns without tailing logs.
 			expect(toolCalls).toEqual([{ operation: 'run', args: { ...runCall.arguments.args, detach: true } }]);
 			expect(backendCalls).toEqual([]);
@@ -260,23 +270,28 @@ describe('job tasks', () => {
 			expect(help.body.result).toMatchObject({ resultType: 'complete' });
 		});
 
-		it('adds eventSource only when enabled and the request declares events', async () => {
-			const { handler } = setup({ eventSource: true });
-			const both = { 'io.modelcontextprotocol/tasks': {}, 'io.modelcontextprotocol/events': {} };
+		it('adds eventStream only when enabled and the request declares events', async () => {
+			const { handler } = setup({ eventStream: 'log_lines' });
 
-			const withEvents = await rpc(handler, 'tools/call', runCall, { extensions: both });
-			expect(withEvents.body.result).toMatchObject({
-				resultType: 'task',
-				eventSource: { name: 'job.log_lines', input: { job_id: 'job-1', namespace: 'alice' }, initialCursor: '0' },
-			});
+			const withEvents = await rpc(handler, 'tools/call', runCall, { extensions: BOTH });
+			expect(withEvents.body.result).toMatchObject({ resultType: 'task', eventStream: LOG_LINES_STREAM });
+			expect(withEvents.body.result).not.toHaveProperty('eventStreams');
 
 			const tasksOnly = await rpc(handler, 'tools/call', runCall);
 			expect(tasksOnly.body.result).toMatchObject({ resultType: 'task' });
-			expect(tasksOnly.body.result).not.toHaveProperty('eventSource');
+			expect(tasksOnly.body.result).not.toHaveProperty('eventStream');
 
-			const { handler: disabled } = setup({ eventSource: false });
-			const off = await rpc(disabled, 'tools/call', runCall, { extensions: both });
-			expect(off.body.result).not.toHaveProperty('eventSource');
+			const { handler: disabled } = setup();
+			const off = await rpc(disabled, 'tools/call', runCall, { extensions: BOTH });
+			expect(off.body.result).not.toHaveProperty('eventStream');
+		});
+
+		it('links to job.metrics in metrics mode', async () => {
+			const { handler } = setup({ eventStream: 'metrics' });
+
+			const { body } = await rpc(handler, 'tools/call', runCall, { extensions: BOTH });
+
+			expect(body.result).toMatchObject({ eventStream: METRICS_STREAM });
 		});
 	});
 
@@ -298,6 +313,28 @@ describe('job tasks', () => {
 			});
 			expect(body.result).not.toHaveProperty('result');
 			expect(backendCalls).toEqual(['get alice/job-1']);
+		});
+
+		it('repeats the eventStream from creation while the task is working', async () => {
+			const { handler } = setup({ eventStream: 'log_lines' });
+
+			const created = await rpc(handler, 'tools/call', runCall, { extensions: BOTH });
+			const working = await rpc(handler, TASKS_GET_METHOD, { taskId: TASK_ID }, { extensions: BOTH });
+
+			expect(working.body.result).toMatchObject({ status: 'working', eventStream: LOG_LINES_STREAM });
+			expect(working.body.result?.eventStream).toEqual(created.body.result?.eventStream);
+
+			const tasksOnly = await rpc(handler, TASKS_GET_METHOD, { taskId: TASK_ID });
+			expect(tasksOnly.body.result).not.toHaveProperty('eventStream');
+		});
+
+		it.each(['COMPLETED', 'ERROR', 'CANCELED'])('sends no eventStream once the job is %s', async (stage) => {
+			const { handler } = setup({ eventStream: 'log_lines', job: () => Promise.resolve(jobInfo(stage)) });
+
+			const { body } = await rpc(handler, TASKS_GET_METHOD, { taskId: TASK_ID }, { extensions: BOTH });
+
+			expect(body.result).toMatchObject({ statusMessage: stage });
+			expect(body.result).not.toHaveProperty('eventStream');
 		});
 
 		it('reports COMPLETED with the stage and the last 40 log lines', async () => {
