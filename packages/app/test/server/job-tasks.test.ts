@@ -187,7 +187,7 @@ describe('job tasks', () => {
 		expect(taskEventStreamMode()).toBeUndefined();
 		process.env.MCP_TASKS_ENABLED = 'true';
 		expect(jobTasksEnabled()).toBe(true);
-		for (const mode of ['log_lines', 'metrics']) {
+		for (const mode of ['log_lines', 'metrics', 'choice']) {
 			process.env.MCP_TASK_EVENT_STREAM = mode;
 			expect(taskEventStreamMode()).toBe(mode);
 		}
@@ -293,6 +293,20 @@ describe('job tasks', () => {
 
 			expect(body.result).toMatchObject({ eventStream: METRICS_STREAM });
 		});
+
+		it('offers both streams as eventStreams in choice mode', async () => {
+			const { handler } = setup({ eventStream: 'choice' });
+
+			const created = await rpc(handler, 'tools/call', runCall, { extensions: BOTH });
+			expect(created.body.result?.eventStreams).toEqual([LOG_LINES_STREAM, METRICS_STREAM]);
+			expect(created.body.result).not.toHaveProperty('eventStream');
+
+			const working = await rpc(handler, TASKS_GET_METHOD, { taskId: TASK_ID }, { extensions: BOTH });
+			expect(working.body.result?.eventStreams).toEqual(created.body.result?.eventStreams);
+
+			const tasksOnly = await rpc(handler, 'tools/call', runCall);
+			expect(tasksOnly.body.result).not.toHaveProperty('eventStreams');
+		});
 	});
 
 	describe('tasks/get', () => {
@@ -335,6 +349,15 @@ describe('job tasks', () => {
 
 			expect(body.result).toMatchObject({ statusMessage: stage });
 			expect(body.result).not.toHaveProperty('eventStream');
+		});
+
+		it('sends no eventStreams once the job has finished', async () => {
+			const { handler } = setup({ eventStream: 'choice', job: () => Promise.resolve(jobInfo('COMPLETED')) });
+
+			const { body } = await rpc(handler, TASKS_GET_METHOD, { taskId: TASK_ID }, { extensions: BOTH });
+
+			expect(body.result).toMatchObject({ status: 'completed' });
+			expect(body.result).not.toHaveProperty('eventStreams');
 		});
 
 		it('reports COMPLETED with the stage and the last 40 log lines', async () => {

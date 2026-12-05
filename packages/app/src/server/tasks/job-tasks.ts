@@ -46,8 +46,8 @@ export function jobTasksEnabled(): boolean {
 	return process.env.MCP_TASKS_ENABLED === 'true';
 }
 
-export type TaskEventStreamMode = 'log_lines' | 'metrics';
-const TASK_EVENT_STREAM_MODES: readonly string[] = ['log_lines', 'metrics'];
+export type TaskEventStreamMode = 'log_lines' | 'metrics' | 'choice';
+const TASK_EVENT_STREAM_MODES: readonly string[] = ['log_lines', 'metrics', 'choice'];
 
 /** Which job event stream non-terminal tasks link to, following the draft in ext-events PR #2. */
 export function taskEventStreamMode(): TaskEventStreamMode | undefined {
@@ -271,20 +271,23 @@ export function registerJobTasks(server: McpServer, options: RegisterJobTasksOpt
 	logger.debug('registered job tasks');
 }
 
-/** The draft's `eventStream` field. It is sent only when the request declared both tasks and events. */
+/**
+ * The draft's `eventStream` field, or in `choice` mode an experimental `eventStreams` list that
+ * offers both streams. Either is sent only when the request declared both tasks and events.
+ */
 function eventStreamFields(
 	mode: TaskEventStreamMode | undefined,
 	ref: { namespace: string; jobId: string },
 	ctx: unknown
 ): Record<string, unknown> {
 	if (!mode || !requestDeclaresExtension(ctx, EVENTS_EXTENSION)) return {};
-	return {
-		eventStream: {
-			name: mode === 'metrics' ? JOB_METRICS : JOB_LOG_LINES,
-			arguments: { job_id: ref.jobId, namespace: ref.namespace },
-			initialCursor: '0',
-		},
-	};
+	const stream = (name: string) => ({
+		name,
+		arguments: { job_id: ref.jobId, namespace: ref.namespace },
+		initialCursor: '0',
+	});
+	if (mode === 'choice') return { eventStreams: [stream(JOB_LOG_LINES), stream(JOB_METRICS)] };
+	return { eventStream: stream(mode === 'metrics' ? JOB_METRICS : JOB_LOG_LINES) };
 }
 
 /**

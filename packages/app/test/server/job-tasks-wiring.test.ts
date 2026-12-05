@@ -143,5 +143,10 @@ describe('job tasks wiring', () => {
 
 		process.env.MCP_TASK_EVENT_STREAM = 'metrics';
 		expect(await call('tools/call', runCall, both)).toMatchObject({ eventStream: { name: 'job.metrics' } });
+
+		process.env.MCP_TASK_EVENT_STREAM = 'choice';
+		expect(await call('tools/call', runCall, both)).toMatchObject({
+			eventStreams: [{ name: 'job.log_lines' }, { name: 'job.metrics' }],
+		});
 	});
 });
