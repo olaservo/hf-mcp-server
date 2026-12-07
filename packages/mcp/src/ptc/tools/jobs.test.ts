@@ -11,6 +11,7 @@ function fakeLogs(logs: string[], rest: { finished: boolean; truncated: boolean;
 		Promise.resolve({
 			logs: logs.map((line) => options.redact?.(line) ?? line),
 			linesDropped: false,
+			totalLines: logs.length,
 			...rest,
 		})
 	);

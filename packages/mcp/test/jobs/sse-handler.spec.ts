@@ -50,6 +50,7 @@ describe('fetchJobLogs', () => {
 			finished: false,
 			truncated: true,
 			linesDropped: false,
+			totalLines: 0,
 		});
 	});
 
@@ -98,6 +99,7 @@ describe('fetchJobLogs', () => {
 			finished: true,
 			truncated: false,
 			linesDropped: false,
+			totalLines: 2,
 		});
 		expect(onProgress.mock.calls.map(([progress]) => progress.message)).toEqual([
 			'Job started.',
@@ -175,7 +177,7 @@ describe('fetchJobLogs', () => {
 			redirectsFollowed: 0,
 		});
 		const result = await fetchJobLogs('https://example.com/logs', { maxDuration: 100, maxLines: 2 });
-		expect(result).toMatchObject({ logs: ['b', 'c'], linesDropped: true });
+		expect(result).toMatchObject({ logs: ['b', 'c'], linesDropped: true, totalLines: 3 });
 	});
 
 	it('flags linesDropped when a single line is truncated by maxLineChars', async () => {
@@ -250,6 +252,7 @@ describe('fetchJobLogs', () => {
 			finished: false,
 			truncated: false,
 			linesDropped: false,
+			totalLines: 2,
 		});
 	});
 
@@ -279,6 +282,7 @@ describe('fetchJobLogs', () => {
 			finished: false,
 			truncated: false,
 			linesDropped: false,
+			totalLines: 0,
 		});
 	});
 

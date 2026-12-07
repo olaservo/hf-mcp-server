@@ -55,7 +55,7 @@ import {
 	EVENTS_LIST_METHOD,
 	EVENTS_POLL_METHOD,
 	HEADER_MISMATCH,
-	JOB_STATUS_CHANGED,
+	JOB_EVENT_NAMES,
 	eventsNameHeaderMismatch,
 	jobEventsEnabled,
 	supportsEventsProtocol,
@@ -203,8 +203,8 @@ export function classifyMcpEventRequest(requestBody: unknown): ClassifiedMcpEven
 		const rawName = body.params?.name;
 		const eventName =
 			typeof rawName === 'string' && rawName.length > 0
-				? rawName === JOB_STATUS_CHANGED
-					? JOB_STATUS_CHANGED
+				? JOB_EVENT_NAMES.includes(rawName)
+					? rawName
 					: '[unknown]'
 				: undefined;
 		return {

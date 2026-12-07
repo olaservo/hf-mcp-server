@@ -554,7 +554,11 @@ describe('PTC bouquet registration', () => {
 					{ method: 'events/list', params: {} },
 					z.looseObject({ events: z.array(z.looseObject({ name: z.string() })) })
 				);
-				expect(listed.events).toEqual([expect.objectContaining({ name: 'job.status_changed' })]);
+				expect(listed.events.map((event) => event.name)).toEqual([
+					'job.status_changed',
+					'job.log_lines',
+					'job.metrics',
+				]);
 
 				const polled = await client.request(
 					{
@@ -665,7 +669,7 @@ describe('PTC bouquet registration', () => {
 				{ method: 'events/list', params: {} },
 				z.looseObject({ events: z.array(z.looseObject({ name: z.string() })) })
 			);
-			expect(listed.events).toEqual([expect.objectContaining({ name: 'job.status_changed' })]);
+			expect(listed.events.map((event) => event.name)).toEqual(['job.status_changed', 'job.log_lines', 'job.metrics']);
 			await jobsClient.close();
 		} finally {
 			await new Promise<void>((resolve, reject) => {

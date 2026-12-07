@@ -64,6 +64,8 @@ interface SseLogResult {
 	truncated: boolean;
 	/** Whether lines were dropped by maxLines, maxChars or an oversized line. */
 	linesDropped: boolean;
+	/** Lines read from the stream, counting those later dropped by maxLines or maxChars but not oversized ones. */
+	totalLines: number;
 }
 
 /**
@@ -87,7 +89,9 @@ export async function fetchJobLogs(url: string, options: SseLogOptions = {}): Pr
 	const logLines: string[] = [];
 	let retainedChars = 0;
 	let linesDropped = false;
+	let totalLines = 0;
 	const keep = (raw: string): void => {
+		totalLines += 1;
 		const clean = redact(raw);
 		const cut = clean.length > maxLineChars;
 		const line = cut ? `${clean.slice(0, maxLineChars)}…` : clean;
@@ -251,5 +255,6 @@ export async function fetchJobLogs(url: string, options: SseLogOptions = {}): Pr
 		finished,
 		truncated: truncated && !finished,
 		linesDropped,
+		totalLines,
 	};
 }
