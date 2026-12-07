@@ -1,5 +1,13 @@
 import { z } from 'zod';
 
+/** Experiment flag: hf_jobs texts that say what happens when a call declares the MCP tasks extension. */
+export const TASK_NOTE = process.env.MCP_EXP_TASK_NOTE === 'true';
+
+const DETACH_DESCRIPTION = TASK_NOTE
+	? 'Has no effect when the call declares the MCP tasks extension, since the job then always runs in the background. ' +
+		'Otherwise: if true, return immediately with the job ID; if false (default), tail logs for up to 10 seconds.'
+	: 'If true, return immediately with job ID. If false (default), tail logs for up to 10 seconds.';
+
 // hints only, the jobs api validates flavors so new hardware needs no schema change
 export const CPU_FLAVORS = ['cpu-basic', 'cpu-upgrade', 'cpu-performance', 'cpu-xl'] as const;
 
@@ -256,7 +264,7 @@ export const runArgsSchema = submissionArgsSchema.safeExtend({
 		.boolean()
 		.optional()
 		.default(false)
-		.describe('If true, return immediately with job ID. If false (default), tail logs for up to 10 seconds.'),
+		.describe(DETACH_DESCRIPTION),
 });
 
 // UV command args
@@ -288,7 +296,7 @@ export const uvArgsSchema = submissionArgsSchema.safeExtend({
 		.boolean()
 		.optional()
 		.default(false)
-		.describe('If true, return immediately with job ID. If false (default), tail logs for up to 10 seconds.'),
+		.describe(DETACH_DESCRIPTION),
 });
 
 // PS command args
