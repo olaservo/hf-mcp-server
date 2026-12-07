@@ -15,6 +15,7 @@ import {
 	scheduledSuspendCommand,
 	scheduledResumeCommand,
 } from './commands/scheduled.js';
+import { TASK_NOTE } from './types.js';
 import { formatCommandHelp, extractFieldDetails } from './schema-help.js';
 import { CPU_FLAVORS, GPU_FLAVORS } from './types.js';
 import { DEFAULT_LOG_WAIT_SECONDS } from './sse-handler.js';
@@ -426,7 +427,11 @@ Call this tool with:
 - update-labels/scheduled update-labels replace all user labels, including the name; omitted labels are removed and \`{}\` clears them.
 
 - The uv-scripts organisation contains examples for common tasks. hub_repo_search {"repo_types":["dataset"],"author":"uv-scripts"}
-- Jobs default to non-detached mode (tail logs for up to ${DEFAULT_LOG_WAIT_SECONDS}s or until completion). Set \`detach: true\` to return immediately.
+${
+	TASK_NOTE
+		? '- When the call declares the MCP tasks extension, run and uv return a task, the job runs in the background, and `detach` has no effect. Otherwise jobs'
+		: '- Jobs'
+} default to non-detached mode (tail logs for up to ${DEFAULT_LOG_WAIT_SECONDS}s or until completion). Set \`detach: true\` to return immediately.
 - Prefer array commands to avoid shell parsing surprises
 - To access private Hub assets, include \`secrets: { "HF_TOKEN": "$HF_TOKEN" }\` (or \`${'${HF_TOKEN}'}\`) to inject your auth token.
 - When not detached, logs are time-limited (${DEFAULT_LOG_WAIT_SECONDS}s max or until job completes) - check job page for full logs
@@ -445,7 +450,11 @@ export const HF_JOBS_TOOL_CONFIG = {
 		'Command arrays are literal argv; strings tokenize quotes and escaping, not shell execution. ' +
 		'For pipes, chaining, redirections, or variable expansion, explicitly use ["/bin/sh", "-lc", "..."] only if the image provides that shell. ' +
 		'Help: {"operation":"run","args":{"help":true}}; full usage: {}. ' +
-		'Follow up with logs or inspect using args: {"job_id":"<returned job ID>"}.',
+		(TASK_NOTE
+			? 'When the call declares the MCP tasks extension, run and uv return a task: the job runs in the background, the client decides when the call returns, and cancelling the task cancels the job. ' +
+				'Otherwise they return the job ID. Use a job ID with logs, inspect and cancel, as args: {"job_id":"<job ID>"}. ' +
+				'ps lists running jobs with their IDs.'
+			: 'Follow up with logs or inspect using args: {"job_id":"<returned job ID>"}.'),
 	schema: z.object({
 		operation: z
 			.enum(OPERATION_NAMES)
