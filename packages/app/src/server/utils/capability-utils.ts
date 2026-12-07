@@ -1,5 +1,6 @@
 import type { McpServer, ServerCapabilities } from '@modelcontextprotocol/server';
 import { EVENTS_EXTENSION } from '../events/job-events.js';
+import { TASKS_EXTENSION } from '../tasks/job-tasks.js';
 
 interface RegisterCapabilitiesOptions {
 	/**
@@ -17,6 +18,10 @@ interface RegisterCapabilitiesOptions {
 	 * Whether the experimental Events extension (SEP-3415) is active.
 	 */
 	hasEvents?: boolean;
+	/**
+	 * Whether the experimental Tasks extension (SEP-2663) is active.
+	 */
+	hasTasks?: boolean;
 }
 
 /**
@@ -28,7 +33,7 @@ interface RegisterCapabilitiesOptions {
  * @param options - Configuration options for capabilities
  */
 export function registerCapabilities(server: McpServer, options: RegisterCapabilitiesOptions = {}): void {
-	const { hasResources = false, hasSkills = false, hasEvents = false } = options;
+	const { hasResources = false, hasSkills = false, hasEvents = false, hasTasks = false } = options;
 	const advertiseResources = hasResources || hasSkills;
 
 	const capabilities: ServerCapabilities = {
@@ -46,7 +51,7 @@ export function registerCapabilities(server: McpServer, options: RegisterCapabil
 					},
 				}
 			: {}),
-		...(hasSkills || hasEvents
+		...(hasSkills || hasEvents || hasTasks
 			? {
 					extensions: {
 						// SEP-2640 capability declaration. We implement the optional
@@ -56,6 +61,8 @@ export function registerCapabilities(server: McpServer, options: RegisterCapabil
 						...(hasSkills ? { 'io.modelcontextprotocol/skills': { directoryRead: true } } : {}),
 						// SEP-3415 capability declaration. Event types are fixed per request.
 						...(hasEvents ? { [EVENTS_EXTENSION]: { listChanged: false } } : {}),
+						// SEP-2663 defines no settings, so the declaration is an empty object.
+						...(hasTasks ? { [TASKS_EXTENSION]: {} } : {}),
 					},
 				}
 			: {}),

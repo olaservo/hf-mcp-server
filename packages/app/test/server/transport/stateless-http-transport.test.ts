@@ -528,6 +528,15 @@ describe('StatelessHttpTransport', () => {
 			}
 		);
 
+		it.each(['tasks/get', 'tasks/update', 'tasks/cancel'])(
+			'should route %s to stub unless tasks are eligible and the client is allowed',
+			(method) => {
+				expect((transport as any).shouldHandle({ method })).toBe(false);
+				expect((transport as any).shouldHandle({ method }, undefined, undefined, false, true)).toBe(true);
+				expect((transport as any).shouldHandle({ method }, 'cursor-vscode', undefined, false, true)).toBe(false);
+			}
+		);
+
 		it.each(['skills/list', 'skills/get'])('should deny %s for blocked clients', (method) => {
 			expect((transport as any).shouldHandle({ method }, 'cursor-vscode')).toBe(false);
 		});

@@ -60,6 +60,7 @@ import {
 	jobEventsEnabled,
 	supportsEventsProtocol,
 } from '../events/job-events.js';
+import { TASK_METHODS, jobTasksEnabled } from '../tasks/job-tasks.js';
 import { extractAuthBouquetAndMix } from '../utils/auth-utils.js';
 import { getProxyToolsConfig } from '../utils/proxy-tools-config.js';
 import { BOUQUET_FALLBACK } from '../../shared/settings.js';
@@ -100,6 +101,8 @@ const RESOURCE_METHODS = new Set([
 const SKILL_METHODS = new Set([SKILLS_LIST_METHOD, SKILLS_GET_METHOD]);
 // Experimental SEP-3415 methods. The full server registers them only when events are enabled.
 const EVENT_METHODS = new Set([EVENTS_LIST_METHOD, EVENTS_POLL_METHOD]);
+// Experimental SEP-2663 methods. The full server registers them only when tasks are enabled.
+const TASK_METHOD_SET = new Set(TASK_METHODS);
 const FULL_SERVER_METHODS = new Set([
 	'tools/list',
 	'tools/call',
@@ -107,6 +110,7 @@ const FULL_SERVER_METHODS = new Set([
 	...RESOURCE_METHODS,
 	...SKILL_METHODS,
 	...EVENT_METHODS,
+	...TASK_METHODS,
 ]);
 // Resource-subscription methods we never support (skills are static — nothing to
 // notify `resources/updated` about). Rejected cheaply before any server is built.
@@ -719,7 +723,13 @@ export class StatelessHttpTransport extends BaseTransport {
 	 * Determines if a request should be handled by the full server
 	 * or can be handled by the stub responder
 	 */
-	private shouldHandle(requestBody: unknown, clientName?: string, userAgent?: string, eventsEligible = false): boolean {
+	private shouldHandle(
+		requestBody: unknown,
+		clientName?: string,
+		userAgent?: string,
+		eventsEligible = false,
+		tasksEligible = false
+	): boolean {
 		const body = requestBody as { method?: string } | undefined;
 		const method = body?.method;
 
@@ -727,11 +737,17 @@ export class StatelessHttpTransport extends BaseTransport {
 			if (EVENT_METHODS.has(method) && !eventsEligible) {
 				return false;
 			}
+			if (TASK_METHOD_SET.has(method) && !tasksEligible) {
+				return false;
+			}
 			// Denied clients (e.g. cursor-vscode flooding the resource surface) get no
 			// resources: route their resource list/read to the stub responder so the
 			// full Skills server is never built for them.
 			if (
-				(RESOURCE_METHODS.has(method) || SKILL_METHODS.has(method) || EVENT_METHODS.has(method)) &&
+				(RESOURCE_METHODS.has(method) ||
+					SKILL_METHODS.has(method) ||
+					EVENT_METHODS.has(method) ||
+					TASK_METHOD_SET.has(method)) &&
 				isClientDenied(clientName, userAgent)
 			) {
 				return false;
@@ -1248,8 +1264,13 @@ export class StatelessHttpTransport extends BaseTransport {
 			jobEventsEnabled() &&
 			Boolean(extractAuthBouquetAndMix(headers).hfToken) &&
 			supportsEventsProtocol(protocolVersion, 'modern');
+		const tasksEligible =
+			jobTasksEnabled() &&
+			Boolean(extractAuthBouquetAndMix(headers).hfToken) &&
+			supportsEventsProtocol(protocolVersion, 'modern');
 		const useFullServer =
-			isServerDiscover || this.shouldHandle(requestBody, clientInfo?.name, headers['user-agent'], eventsEligible);
+			isServerDiscover ||
+			this.shouldHandle(requestBody, clientInfo?.name, headers['user-agent'], eventsEligible, tasksEligible);
 		// Eligible discovery is tagged, so it must select exactly
 		// what tools/list selects (cheap by eligibility). Ineligible discovery keeps
 		// the fallback selection and skips Gradio, as before.

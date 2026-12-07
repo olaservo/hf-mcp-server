@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import cluster from 'node:cluster';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { DEFAULT_WEB_APP_PORT } from '../shared/constants.js';
 import { installEarlyWorkerShutdownCapture } from './cluster/ipc.js';
@@ -36,6 +36,11 @@ if (process.env.NODE_ENV === 'development' && workerCount > 0) {
 
 async function start(): Promise<void> {
 	if (workerCount >= 1 && cluster.isPrimary) {
+		// Workers must share the task id key, or a task made on one worker fails on another.
+		if (process.env.MCP_TASKS_ENABLED === 'true' && !process.env.MCP_TASK_SECRET) {
+			process.env.MCP_TASK_SECRET = randomBytes(32).toString('base64url');
+			console.warn('[cluster] MCP_TASK_SECRET is not set. Using a random key, so a restart invalidates every task id.');
+		}
 		const { startClusterPrimary } = await import('./cluster/primary.js');
 		await startClusterPrimary({ port, workerCount });
 		return;

@@ -39,6 +39,19 @@ describe('registerCapabilities', () => {
 		});
 	});
 
+	it('advertises the tasks extension with empty settings', () => {
+		const alone = makeServer();
+		registerCapabilities(alone.server, { hasTasks: true });
+		expect(alone.getCaps().extensions).toEqual({ 'io.modelcontextprotocol/tasks': {} });
+
+		const both = makeServer();
+		registerCapabilities(both.server, { hasEvents: true, hasTasks: true });
+		expect(both.getCaps().extensions).toEqual({
+			'io.modelcontextprotocol/events': { listChanged: false },
+			'io.modelcontextprotocol/tasks': {},
+		});
+	});
+
 	it('advertises no resources or skills extension for a denied client (hasSkills/hasResources false)', () => {
 		const { server, getCaps } = makeServer();
 		registerCapabilities(server, { hasSkills: false, hasResources: false });

@@ -70,6 +70,7 @@ import {
 	registerJobEvents,
 	supportsEventsProtocol,
 } from './events/job-events.js';
+import { TASK_METHODS, jobTasksEnabled, registerJobTasks, taskEventStreamMode } from './tasks/job-tasks.js';
 import { applyResultPostProcessing, type GradioToolCallOptions } from './utils/gradio-tool-caller.js';
 import { registerSkillResources } from './skills/skill-resources.js';
 import { isClientDenied } from '../shared/client-denylist.js';
@@ -310,7 +311,9 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 		// long-lived server and cannot atomically replace its registered resource
 		// namespace when a bucket snapshot refreshes.
 		const isEventsRequest =
-			headers?.['mcp-method'] === EVENTS_LIST_METHOD || headers?.['mcp-method'] === EVENTS_POLL_METHOD;
+			headers?.['mcp-method'] === EVENTS_LIST_METHOD ||
+			headers?.['mcp-method'] === EVENTS_POLL_METHOD ||
+			TASK_METHODS.includes(headers?.['mcp-method'] ?? '');
 		const skillCatalog = headers === null || ptcProfile || isEventsRequest ? null : await getSkillCatalog();
 		// Some clients (e.g. cursor-vscode) flood the resource surface; deny them the
 		// Skills resources entirely — not registered and not advertised.
@@ -981,6 +984,19 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 			});
 		}
 
+		// Experimental SEP-2663 tasks for hf_jobs run and uv, on the same terms as events.
+		// Registered after the tools, because it wraps the tools/call handler.
+		const hasTasks =
+			jobTasksEnabled() &&
+			!!hfToken &&
+			!clientDenied &&
+			sessionInfo?.protocolEra === 'modern' &&
+			supportsEventsProtocol(sessionInfo.protocolVersion, sessionInfo.protocolEra) &&
+			hasJobsTool;
+		if (hasTasks && hfToken) {
+			registerJobTasks(server, { hfToken, username, eventStream: hasEvents ? taskEventStreamMode() : undefined });
+		}
+
 		logger.info(
 			{
 				mode: toolSelection.mode,
@@ -994,6 +1010,7 @@ export const createServerFactory = (sharedApiClient: McpApiClient): ServerFactor
 		registerCapabilities(server, {
 			hasSkills,
 			hasEvents,
+			hasTasks,
 		});
 
 		finalizeDefinitionTags();
